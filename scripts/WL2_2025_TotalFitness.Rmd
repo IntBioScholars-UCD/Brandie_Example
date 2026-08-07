@@ -1,0 +1,140 @@
+---
+title: "WL2_2025_TotalFitness"
+author: "Brandie QC"
+date: "`r Sys.Date()`"
+output: 
+  html_document: 
+    keep_md: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Total Fitness for plants planted in 2025 
+## This is the example code Brandie showed during the workshop
+
+Takes into account 2025 and 2026 data
+
+## Libraries
+
+```{r}
+library(tidyverse)
+
+sem <- function(x, na.rm=FALSE) {  #for calculating standard error
+  sd(x,na.rm=na.rm)/sqrt(length(na.omit(x)))
+} 
+```
+
+## Read in data
+
+```{r}
+wintsurv_2025_2026 <- read_csv("../input/WL2_2026_WinterSurv_corrected.csv")
+unique(wintsurv_2025_2026$death.date) #look at all the unique death dates in the data 
+head(wintsurv_2025_2026) #look at the first 6 rows
+summary(wintsurv_2025_2026) #look at a summary of each column 
+
+surv_2026 <- read_csv("../input/WL2_mort_pheno_20260724_corrected.csv") #for surv to budding 
+
+fruits_2026 <- read_csv("../input/WL2_ann_cens_20260731_corrected.csv") #for fruit number
+```
+
+## Pop Info
+
+```{r}
+pop_info_2025 <- read_csv("../input/Pop_Info_2025.csv") %>% 
+  select(status:Unique.ID) %>% #select only the columns I want to keep
+  mutate(Pop.Type=if_else(str_detect(pop.id, "\\) x"), "F2",
+                          if_else(str_detect(pop.id, "x"), "F1",
+                          if_else(pop.id=="buffer" | is.na(pop.id), NA,
+                                  "Parent"
+                          )))) #define different pop types 
+
+pop_info_2026 <- read_csv("../input/Pop_Info_2026.csv") %>% 
+  rename(rep=Rep, Pop.Type=Type) #rename the columns to match the 2025 data (makes merging easier)
+```
+
+## Calculate y1 fitness and remove plants not planted in 2025
+
+```{r}
+ y1_fitness <- wintsurv_2025_2026 %>% 
+  select(bed:Unique.ID, bud.date, death.date, survey.notes) %>% #select columns of interest
+  left_join(pop_info_2025) %>% #merge pop info to wintsurv_2025_2026 use ?left_join to open the help tab for this and other join functions 
+  filter(Unique.ID != "buffer") %>% #remove buffers
+  filter(status=="available") %>%  #keep only plants planted in 2025 (availalbe = spots we planted in)
+  select(block, bed:Unique.ID, Pop.Type, pop.id:rep, bud.date:death.date) %>% 
+  filter(Unique.ID!="2605", Unique.ID!="1950",
+         Unique.ID!="1675") %>% #remove plants that were dead at planting 
+  mutate(death.date=mdy(death.date)) %>% #convert to date format 
+  mutate(Establishment = if_else(is.na(death.date), 1, 
+                                 if_else(death.date < "2025-06-21", 0, 1)), #establishment = first 3 weeks post-transplant 
+         Y1Surv = if_else(Establishment==0, NA, #can't survive year 1 if you didn't establish 
+                          if_else(is.na(death.date), 1, 
+                                        if_else(death.date < "2025-11-01", 0, 1))), #year 1 ended in Oct
+         WintSurv = if_else(Establishment==0 | Y1Surv==0, NA, #can only have wint surv if survived y1 
+                            if_else(is.na(death.date), 1, 0))) #calculate survival for different stages
+```
+
+## Calculate y2 fitness and remove plants not planted in 2025
+
+```{r}
+y2_fitness <- pop_info_2026 %>% 
+  left_join(surv_2026) %>% 
+  left_join(fruits_2026) %>% 
+  filter(Unique.ID!="buffer", !is.na(Unique.ID)) %>% 
+  filter(status=="2025-survivor") %>% 
+  mutate(SurvtoBud=if_else(Unique.ID=="2640", 1, #missed the bud date for this plant but it did reproduce 
+                           if_else(!is.na(bud.date), 1, 0))) %>% 
+  select(Unique.ID, pop.id, mf, rep, SurvtoBud, num.fruit=`num. fruit`)
+```
+
+## Merge y1 and y2 fitness ---\> total fitnes
+
+```{r}
+total_fit_2025plants <- y1_fitness %>% 
+  select(-bud.date, -death.date) %>% 
+  #mutate(mf=as.character(mf)) %>% #needed for the merge
+  left_join(y2_fitness) %>% 
+  mutate(ProbFruit=if_else(is.na(num.fruit) | num.fruit==0, 0, 1),
+         TotalFitness=if_else(ProbFruit==0, 0, num.fruit))
+  
+head(total_fit_2025plants)
+summary(total_fit_2025plants)
+```
+
+## Calculate Means for each fitness metric 
+
+```{r}
+total_fit_2025plants_summary <- total_fit_2025plants %>% 
+  group_by(Pop.Type, pop.id) %>% # for each population and population type...
+  summarise(meanEst=mean(Establishment, na.rm=TRUE), semEst=sem(Establishment, na.rm = TRUE),
+            meanY1Surv=mean(Y1Surv, na.rm=TRUE), semY1Surv=sem(Y1Surv, na.rm = TRUE),
+            meanWintSurv=mean(WintSurv, na.rm=TRUE), semWintSurv=sem(WintSurv, na.rm = TRUE),
+            meanSurvtoBud=mean(SurvtoBud, na.rm=TRUE), semSurvtoBud=sem(SurvtoBud, na.rm = TRUE),
+            meanFruit=mean(num.fruit, na.rm=TRUE), semFruit=sem(num.fruit, na.rm = TRUE),
+            meanProbFruit=mean(ProbFruit, na.rm=TRUE), semProbFruit=sem(ProbFruit, na.rm = TRUE),
+            meanTotalFit=mean(TotalFitness, na.rm=TRUE), semTotalFit=sem(TotalFitness, na.rm = TRUE)) #calculate means and standard errors 
+
+total_fit_2025plants_summary #print the resulting summary table 
+```
+
+## Figures
+
+### Winter Surv
+
+```{r}
+total_fit_2025plants_summary %>% 
+  filter(Pop.Type=="Parent") %>% #filter to just the parents 
+  mutate(meanWintSurv=if_else(meanWintSurv=="NaN", NA, meanWintSurv)) %>% #fix the NAs
+  filter(!is.na(meanWintSurv)) %>% # remove the NAs
+  ggplot(aes(x=fct_reorder(pop.id, meanWintSurv), y=meanWintSurv)) + #provide x and y and reorder x in the order of the mean winter survival 
+  geom_col(width = 0.7,position = position_dodge(0.75)) + #make a column/bar graph
+  geom_errorbar(aes(ymin=meanWintSurv-semWintSurv, 
+                    ymax=meanWintSurv+semWintSurv), #provide error bars as means + or - standard error
+                width=.2, position =position_dodge(0.75)) + #tell it what the error bars should look like 
+  labs(x="Population", y="Avg Winter Survival") + #provide x and y labels
+  scale_y_continuous(expand = c(0.01, 0)) + #adjust where the columns show up on the graph 
+  theme_classic() #provide general styling for the figure 
+
+ggsave("../output/WinterSurv_Parents_fig.png", units = "in", width=8, height = 6) #save the plot to the ouptu folder 
+```
